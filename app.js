@@ -57,14 +57,17 @@ const btn = (a, t, c = "", off = false, extra = "") => `<button type="button" cl
 const row = (a, b) => `<div class="row"><div>${a}</div><b>${b}</b></div>`;
 const nameBox = () => `<input id="name" maxlength="20" placeholder="Your name" aria-label="Your name" value="${esc(load("name", "", sessionStorage))}">`;
 
-function canEdit() { return me() && open() && me().status === "choosing"; }
+// Food picked before joining a group waits here, then moves into the group.
+let cart = load("cart", {}, sessionStorage);
+const picked = () => me() || { items: cart };
+function canEdit() { return me() ? open() && me().status === "choosing" : true; }
 function stepper(i) {
-  const q = me()?.items?.[i] || 0;
+  const q = picked().items?.[i] || 0;
   return `<div class="step">${q ? btn("less:" + i, "−", "alt", !canEdit(), `aria-label="Remove ${esc(ITEMS[i].name)}"`) + `<b>${q}</b>` : ""}${btn("more:" + i, q ? "+" : "Add", "alt", !canEdit() || q >= 9, `aria-label="Add ${esc(ITEMS[i].name)}"`)}</div>`;
 }
 function cartBar() {
-  const t = total(me());
-  return t ? `<a class="bar" href="#/order"><span>${lines(me()).reduce((a, [, q]) => a + q, 0)} items, ${rs(t)}</span><b>Go to Order</b></a>` : "";
+  const m = picked(), t = total(m);
+  return t ? `<a class="bar" href="#/${me() ? "order" : "group"}"><span>${lines(m).reduce((n, [, q]) => n + q, 0)} items, ${rs(t)}</span><b>${me() ? "Go to Order" : "Start a group"}</b></a>` : "";
 }
 function startCard() {
   return card(`<h2>Start a group order</h2><p>Start a group, share the link and everyone adds their own food.</p>${nameBox()}
@@ -84,7 +87,7 @@ const memberCount = () => Object.values(members).length;
 
 const screens = {
   menu() {
-    return (me() ? "" : card('<p>Start or join a group to add food.</p>' + btn("to:group", "Go to Group", "wide")))
+    return (!me() ? card("<p>Add your food now, then start or join a group.</p>") : canEdit() ? "" : card("<p>Your last order is locked, so the menu cannot be changed.</p>" + btn("leave", "Start a new order", "wide")))
       + `<input id="search" type="search" placeholder="Search dishes or restaurants" aria-label="Search dishes or restaurants" value="${esc(search)}">
       <label class="check"><input type="checkbox" id="veg" ${vegOnly ? "checked" : ""}> Veg only</label><div id="results" class="stack">${results()}</div>` + cartBar();
   },
@@ -96,9 +99,9 @@ const screens = {
   },
   group() {
     if (!gid || !group) return noGroup();
-    const link = location.href.split("#")[0] + "#/join/" + gid;
+    const link = (store.base || location.href.split("#")[0]) + "#/join/" + gid;
     let out = "";
-    if (open()) out += card(`<h2>Invite friends</h2><p class="link">${esc(link)}</p>${btn("copy", "Copy link", "alt wide")}${store.local ? '<p class="muted">Test mode: open this link in a new tab on this computer.</p>' : ""}`);
+    if (open()) out += card(`<h2>Invite friends</h2><p class="link">${esc(link)}</p>${btn("copy", "Copy link", "alt wide")}<a class="button" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent("Join our food order: " + link)}">Share on WhatsApp</a>${store.server ? '<p class="muted">Friends must be on the same Wi-Fi as the organiser\'s computer.</p>' : ""}${store.local ? '<p class="muted">Test mode: open this link in a new tab on this computer.</p>' : ""}`);
     out += card(`<h2>Who ordered what (${memberCount()})</h2>` + Object.entries(members).map(([id, m]) => `<div class="row"><div class="grow"><b>${esc(m.name)}</b>${id === store.uid ? " (you)" : ""}<p class="muted">${lines(m).map(([i, q]) => `${q} × ${esc(ITEMS[i].name)}`).join(", ") || "Nothing yet"}</p></div><b>${rs(total(m))}</b></div>`).join("") + row("<b>Group total</b>", rs(Object.values(members).reduce((a, m) => a + total(m), 0))));
     if (!me() && open()) out += card(nameBox() + btn("join", "Join this group", "wide"));
     if (!open()) out += card(btn("leave", "Start a new group", "alt wide"));
@@ -181,7 +184,8 @@ function onRoute() {
   draw(); scrollTo(0, 0);
 }
 const goto = p => { location.hash === "#/" + p ? draw() : (location.hash = "#/" + p); };
-const newMember = name => ({ name, items: {}, status: "choosing", backup: "refund" });
+const newMember = name => ({ name, items: { ...cart }, status: "choosing", backup: "refund" });
+const clearCart = () => { cart = {}; save("cart", cart, sessionStorage); };
 function takeName() {
   const n = $("name").value.trim();
   if (!n) { $("name").focus(); return null; }
@@ -196,20 +200,25 @@ function enter() {
 }
 async function act(cmd, v, el) {
   if (cmd === "mode") { authMode = authMode === "login" ? "signup" : "login"; authError = ""; return draw(); }
-  if (cmd === "logout") { connect(null); await store.auth.logout(); authMode = "login"; authError = ""; $("screen").innerHTML = ""; return goto("menu"); }
+  if (cmd === "logout") { connect(null); await store.auth.logout(); clearCart(); authMode = "login"; authError = ""; $("screen").innerHTML = ""; return goto("menu"); }
   if (cmd === "to") return goto(v);
   if (cmd === "create") {
     const name = takeName(); if (!name) return;
     const id = await store.create({ stage: "open", cutoff: Date.now() + Number($("mins").value) * 60000 });
-    await store.saveMember(id, store.uid, newMember(name));
+    await store.saveMember(id, store.uid, newMember(name)); clearCart();
     connect(id); return goto("group");
   }
-  if (cmd === "join") { const name = takeName(); if (!name) return; await store.saveMember(gid, store.uid, newMember(name)); return goto("menu"); }
+  if (cmd === "join") { const name = takeName(); if (!name) return; await store.saveMember(gid, store.uid, newMember(name)); clearCart(); return goto("menu"); }
   if ((cmd === "more" || cmd === "less") && canEdit()) {
-    const items = { ...me().items }; items[v] = Math.max(0, (items[v] || 0) + (cmd === "more" ? 1 : -1));
-    return store.saveMember(gid, store.uid, { items });
+    const items = { ...picked().items }; items[v] = Math.max(0, (items[v] || 0) + (cmd === "more" ? 1 : -1));
+    if (me()) return store.saveMember(gid, store.uid, { items });
+    cart = items; save("cart", cart, sessionStorage); return draw();
   }
-  if (cmd === "copy") return navigator.clipboard?.writeText(document.querySelector(".link").textContent).then(() => (el.textContent = "Copied"), () => (el.textContent = "Select the link to copy it"));
+  if (cmd === "copy") {
+    const box = document.querySelector(".link"), done = () => (el.textContent = "Copied");
+    const old = () => { getSelection().selectAllChildren(box); document.execCommand("copy") ? done() : (el.textContent = "Press and hold the link to copy"); };
+    return navigator.clipboard ? navigator.clipboard.writeText(box.textContent).then(done, old) : old();
+  }
   if (cmd === "pay") { showPay = true; return draw(); }
   if (cmd === "paid") { showPay = false; return store.saveMember(gid, store.uid, { status: "paid" }); }
   if (cmd === "unpay") return store.saveMember(gid, store.uid, { status: "choosing" });

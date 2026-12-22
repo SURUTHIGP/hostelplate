@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: hostelplate
+    runtime: node
+    plan: free
+    startCommand: node server.js
+    healthCheckPath: /healthz

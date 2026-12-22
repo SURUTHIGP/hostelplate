@@ -3,6 +3,49 @@ window.makeStore = async function () {
   const cfg = window.CONFIG.firebase;
   const rid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(36).padStart(2, "0")).join("").slice(0, 20);
 
+  // Server mode: opened from server.js, so every phone shares the same groups.
+  let server = null;
+  if (!cfg && location.protocol.startsWith("http")) {
+    try { const r = await fetch("/api/ping"); const j = await r.json(); if (j.ok) server = j; } catch {}
+  }
+  if (server) {
+    let session = JSON.parse(sessionStorage.getItem("srv") || "null");
+    const call = async (method, url, body) => {
+      const r = await fetch("/api/" + url, { method, headers: session ? { Authorization: "Bearer " + session.token } : {}, body: body && JSON.stringify(body) });
+      const j = await r.json();
+      if (r.status === 401) { sessionStorage.removeItem("srv"); location.reload(); }
+      if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status });
+      return j;
+    };
+    const enter = async (path, body) => { session = await call("POST", path, body); sessionStorage.setItem("srv", JSON.stringify(session)); };
+    const refresh = new Set(), now = () => refresh.forEach(f => f());
+    const change = async (method, url, body) => { await call(method, url, body); now(); };
+    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+    return {
+      local: false, server: true, base: local && server.address ? server.address : null,
+      get uid() { return session?.user.uid; },
+      auth: {
+        user: () => session?.user,
+        signup: (name, email, password) => enter("signup", { name, email, password }),
+        login: (email, password) => enter("login", { email, password }),
+        async logout() { session = null; sessionStorage.removeItem("srv"); }
+      },
+      async create(group) { return (await call("POST", "group", group)).id; },
+      watch(id, cb) {
+        let last = "", stopped = false;
+        const f = async () => {
+          try { const d = await call("GET", "group/" + id); const t = JSON.stringify(d); if (!stopped && t !== last) { last = t; cb(d.group, d.members); } }
+          catch (e) { if (!stopped && e.status === 404) cb(null, {}, e); }
+        };
+        const timer = setInterval(f, 2000);
+        refresh.add(f); f();
+        return () => { stopped = true; clearInterval(timer); refresh.delete(f); };
+      },
+      saveMember: (id, who, patch) => change("PUT", `group/${id}/member/${who}`, patch),
+      saveGroup: (id, patch) => change("PATCH", "group/" + id, patch)
+    };
+  }
+
   if (!cfg) {
     // Test accounts kept in this browser only. Each tab can be logged in as a different person.
     let session = JSON.parse(sessionStorage.getItem("session") || "null");

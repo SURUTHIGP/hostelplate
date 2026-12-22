@@ -6,6 +6,7 @@ A hostel group food ordering web app. Plain HTML, CSS and JavaScript, with no bu
 Open index.html, or serve the folder: `python -m http.server 8000`.
 
 ## Files
+- server.js: the backend (accounts, groups, validation). Serves the app too. `node server.js`
 - app.js: pages (menu, group, order, discount, wallet), login, actions
 - store.js: accounts and shared data (browser test mode, or Firebase)
 - data.js: restaurants, items and offer rules
